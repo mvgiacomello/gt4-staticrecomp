@@ -71,7 +71,9 @@ ATOM RegisterClassW(const WNDCLASSW *window_class) {
 
 HWND CreateWindowExW(DWORD, LPCWSTR, LPCWSTR title, DWORD style, int x, int y, int width, int height,
                      HWND, HMENU, HINSTANCE, LPVOID) {
-  SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN;
+  // Port (macOS): the surface follows the display's pixels (a Retina display has two per point), so the
+  // game image is composed at the display's resolution instead of being magnified by the system.
+  SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
   flags |= (style & WS_POPUP) ? SDL_WINDOW_BORDERLESS : SDL_WINDOW_RESIZABLE;
   SDL_Window *sdl = SDL_CreateWindow(gt4::host::wide_to_utf8(title).c_str(), width, height, flags);
   if (sdl == nullptr) return nullptr;

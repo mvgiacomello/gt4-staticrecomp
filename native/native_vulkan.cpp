@@ -203,6 +203,10 @@ Context::~Context() {
     if (!present_fences_ && vkDeviceWaitIdle)
       vkDeviceWaitIdle(device_);
     destroy_image();
+    if (sharp_image_)
+      vkDestroyImage(device_, sharp_image_, nullptr);
+    if (sharp_memory_)
+      vkFreeMemory(device_, sharp_memory_, nullptr);
     for (const VkSemaphore semaphore : image_rendered_)
       vkDestroySemaphore(device_, semaphore, nullptr);
     if (swapchain_)
@@ -255,6 +259,21 @@ void Context::initialize(const std::filesystem::path &build_time_shaders) {
   present_mode_ = gt4::pacing::parse_present_mode(std::getenv("GT4_PRESENT_MODE"));
   std::fprintf(stderr, "[vulkan] present mode request: %s\n",
                gt4::pacing::present_mode_name(present_mode_));
+  {
+    // GT4_PRESENT_FILTER: sharp (default on the macOS port) or nearest (the single nearest stretch).
+    const char *filter = std::getenv("GT4_PRESENT_FILTER");
+    if (filter == nullptr)
+      sharp_filter_ =
+#if defined(__APPLE__)
+          true;
+#else
+          false;
+#endif
+    else if (std::strcmp(filter, "sharp") == 0)
+      sharp_filter_ = true;
+    else if (std::strcmp(filter, "nearest") != 0)
+      throw std::runtime_error("GT4_PRESENT_FILTER must be nearest or sharp");
+  }
   if (const char *sync = std::getenv("GT4_GS_SYNC")) {
     if (std::strcmp(sync, "1") == 0)
       synchronous_ = true;
@@ -939,6 +958,14 @@ void Context::rebuild_swapchain() {
   vkGetPhysicalDeviceFormatProperties(physical_, VK_FORMAT_R8G8B8A8_UNORM,
                                       &source_features);
   vkGetPhysicalDeviceFormatProperties(physical_, format, &destination_features);
+  if (sharp_filter_ &&
+      !(source_features.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) {
+    std::fprintf(stderr, "[vulkan] linear-filter blits are not supported for the frame format; "
+                         "nearest stretch (GT4_PRESENT_FILTER=nearest)\n");
+    sharp_filter_ = false;
+  }
+  std::fprintf(stderr, "[vulkan] presentation filter: %s (GT4_PRESENT_FILTER)\n",
+                sharp_filter_ ? "sharp (exact 2x, then a linear stretch)" : "nearest");
   if (!(source_features.optimalTilingFeatures &
         VK_FORMAT_FEATURE_BLIT_SRC_BIT) ||
       !(destination_features.optimalTilingFeatures &
@@ -1038,6 +1065,42 @@ void Context::destroy_image() {
     vkFreeMemory(device_, display_memory_, nullptr);
   display_image_ = VK_NULL_HANDLE;
   display_memory_ = VK_NULL_HANDLE;
+}
+
+void Context::ensure_sharp_image(std::uint32_t width, std::uint32_t height) {
+  if (width == sharp_width_ && height == sharp_height_)
+    return;
+  wait_idle();
+  // Only the doubling image is replaced here (the display image is independent of it).
+  if (sharp_image_)
+    vkDestroyImage(device_, sharp_image_, nullptr);
+  if (sharp_memory_)
+    vkFreeMemory(device_, sharp_memory_, nullptr);
+  VkImageCreateInfo info{};
+  info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+  info.imageType = VK_IMAGE_TYPE_2D;
+  info.format = VK_FORMAT_R8G8B8A8_UNORM;
+  info.extent = {width * 2, height * 2, 1};
+  info.mipLevels = 1;
+  info.arrayLayers = 1;
+  info.samples = VK_SAMPLE_COUNT_1_BIT;
+  info.tiling = VK_IMAGE_TILING_OPTIMAL;
+  info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  check(vkCreateImage(device_, &info, nullptr, &sharp_image_), "sharp presentation image");
+  VkMemoryRequirements requirements{};
+  vkGetImageMemoryRequirements(device_, sharp_image_, &requirements);
+  VkMemoryAllocateInfo allocation{};
+  allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+  allocation.allocationSize = requirements.size;
+  allocation.memoryTypeIndex =
+      memory_type(memory_properties_, requirements.memoryTypeBits,
+                  VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  check(vkAllocateMemory(device_, &allocation, nullptr, &sharp_memory_),
+        "sharp presentation image memory");
+  check(vkBindImageMemory(device_, sharp_image_, sharp_memory_, 0),
+        "bind sharp presentation image");
+  sharp_width_ = width;
+  sharp_height_ = height;
 }
 
 void Context::image_barrier(VkCommandBuffer command, VkImage image,
@@ -1144,18 +1207,41 @@ void Context::record_presentation(VkCommandBuffer command,
   const auto destination =
       race_view_fill ? presentation_rect_ratio(extent_.width, extent_.height, race_view_ratio)
                      : presentation_rect(extent_.width, extent_.height, aspect_);
+  // The stretch source: the frame, or its exact 2x copy (sharp filter), which the linear stretch below reads.
+  VkImage stretch_source = display_image_;
+  VkOffset3D stretch_end{static_cast<int>(width), static_cast<int>(height), 1};
+  if (sharp_filter_) {
+    image_barrier(command, sharp_image_, VK_IMAGE_LAYOUT_UNDEFINED,
+                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                  0, VK_ACCESS_TRANSFER_WRITE_BIT);
+    VkImageBlit doubled{};
+    doubled.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    doubled.srcOffsets[1] = stretch_end;
+    doubled.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    doubled.dstOffsets[1] = {static_cast<int>(width) * 2, static_cast<int>(height) * 2, 1};
+    vkCmdBlitImage(command, display_image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   sharp_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &doubled,
+                   VK_FILTER_NEAREST);
+    image_barrier(command, sharp_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                  VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    stretch_source = sharp_image_;
+    stretch_end = {static_cast<int>(width) * 2, static_cast<int>(height) * 2, 1};
+  }
   VkImageBlit blit{};
   blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-  blit.srcOffsets[1] = {static_cast<int>(width), static_cast<int>(height), 1};
+  blit.srcOffsets[1] = stretch_end;
   blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
   blit.dstOffsets[0] = {static_cast<int>(destination.left),
                         static_cast<int>(destination.top), 0};
   blit.dstOffsets[1] = {static_cast<int>(destination.left + destination.width),
                         static_cast<int>(destination.top + destination.height),
                         1};
-  vkCmdBlitImage(command, display_image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+  vkCmdBlitImage(command, stretch_source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                  target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
-                 race_view_fill ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+                 race_view_fill || sharp_filter_ ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
   // The rendered semaphore signals at ALL_COMMANDS, so presentation follows this transition.
   image_barrier(command, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -1177,6 +1263,7 @@ bool Context::acquire_image(Slot &slot, const Submission &submission,
       static_cast<std::uint64_t>(width) * height * 4 >
           submission.present_source->size)
     throw std::runtime_error("Invalid native Vulkan frame size");
+  ensure_sharp_image(width, height);
   ensure_display_image(width, height);
   std::uint32_t count = 0;
   check(vkGetSwapchainImagesKHR(device_, swapchain_, &count, nullptr),

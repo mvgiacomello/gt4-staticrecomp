@@ -141,6 +141,7 @@ private:
   void record_presentation(VkCommandBuffer command, const Submission &submission,
                            VkImage target);
   void ensure_display_image(std::uint32_t width, std::uint32_t height);
+  void ensure_sharp_image(std::uint32_t width, std::uint32_t height);
   void memory_barrier(VkCommandBuffer command, VkPipelineStageFlags source,
                       VkPipelineStageFlags destination, VkAccessFlags writes,
                       VkAccessFlags reads);
@@ -179,6 +180,13 @@ private:
   VkImage display_image_ = VK_NULL_HANDLE;
   VkDeviceMemory display_memory_ = VK_NULL_HANDLE;
   std::uint32_t image_width_ = 0, image_height_ = 0;
+  // GT4_PRESENT_FILTER=sharp: the frame is first doubled exactly (nearest) and then stretched with the
+  // linear filter from the doubled image, so pixel edges stay sharp at any window size; nearest is the
+  // single nearest stretch.
+  VkImage sharp_image_ = VK_NULL_HANDLE;
+  VkDeviceMemory sharp_memory_ = VK_NULL_HANDLE;
+  std::uint32_t sharp_width_ = 0, sharp_height_ = 0;
+  bool sharp_filter_ = false;
   std::uint32_t window_width_ = 0, window_height_ = 0;
   VkExtent2D extent_{};
   Aspect aspect_ = Aspect::widescreen;
