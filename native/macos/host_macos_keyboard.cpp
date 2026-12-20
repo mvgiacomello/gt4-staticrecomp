@@ -1,6 +1,7 @@
 // Port (macOS): keyboard state of the system interface: the virtual key values the game's bindings store,
 // read from SDL's keyboard state at the last message poll (host_macos_messages.cpp).
 #include "host_macos_state.hpp"
+#include "host_macos_menu.hpp"
 
 #include <cstring>
 
@@ -64,6 +65,7 @@ static SDL_Keycode key_of(int key) {
 } // namespace gt4::host
 
 SHORT GetAsyncKeyState(int key) {
+  if (gt4::host::menu_keyboard_focus()) return 0;  // the settings window has the keyboard
   static SDL_Scancode scancodes[256] = {};
   static bool mapped = false;
   if (!mapped) {

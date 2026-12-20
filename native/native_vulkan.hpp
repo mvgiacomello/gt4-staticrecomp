@@ -39,6 +39,13 @@ PresentationRect presentation_rect_ratio(std::uint32_t width, std::uint32_t heig
 // pillarbox with nearest filtering, as before. Any thread; read at the next presentation.
 void set_race_view_presentation(bool fill, double ratio);
 
+// How the finished frame is stretched to the window and whether the two most recent fields are
+// averaged. Read at the next presentation; the names of GT4_PRESENT_FILTER and GT4_PRESENT_DEINTERLACE
+// are the values at start.
+enum class PresentFilter { nearest, sharp };
+enum class Deinterlace { off, blend };
+void set_presentation(PresentFilter filter, Deinterlace deinterlace);
+
 struct Buffer {
   VkBuffer handle = VK_NULL_HANDLE;
   VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -186,7 +193,19 @@ private:
   VkImage sharp_image_ = VK_NULL_HANDLE;
   VkDeviceMemory sharp_memory_ = VK_NULL_HANDLE;
   std::uint32_t sharp_width_ = 0, sharp_height_ = 0;
-  bool sharp_filter_ = false;
+  bool sharp_filter_ = false;  // the request at start; the live choice is set_presentation()'s
+  // GT4_PRESENT_DEINTERLACE=blend: the previous field, the two fields stacked (height 2x) and their
+  // average, which is the frame the stretch reads. `off` presents the current field only.
+  VkImage prev_image_ = VK_NULL_HANDLE;
+  VkDeviceMemory prev_memory_ = VK_NULL_HANDLE;
+  VkImage fields_image_ = VK_NULL_HANDLE;
+  VkDeviceMemory fields_memory_ = VK_NULL_HANDLE;
+  VkImage blend_image_ = VK_NULL_HANDLE;
+  VkDeviceMemory blend_memory_ = VK_NULL_HANDLE;
+  std::uint32_t blend_width_ = 0, blend_height_ = 0;
+  bool blend_valid_ = false;  // a previous field of the current size has been kept
+  void destroy_blend_images();
+  void ensure_blend_images(std::uint32_t width, std::uint32_t height);
   std::uint32_t window_width_ = 0, window_height_ = 0;
   VkExtent2D extent_{};
   Aspect aspect_ = Aspect::widescreen;

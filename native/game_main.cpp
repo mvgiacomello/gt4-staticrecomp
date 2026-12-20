@@ -9,6 +9,9 @@
 //     launcher would have built. Rules and tests: standalone.hpp / standalone_fixture.cpp.
 
 #include "camera_360.hpp"
+#if defined(__APPLE__)
+#include "macos/host_macos_menu.hpp"
+#endif
 #include "controls.hpp"
 #include "fov_adjust.hpp"
 #include "trigger_range.hpp"
@@ -320,6 +323,11 @@ int run_standalone(int argc, char **argv) {
 } // namespace
 
 int main(int argc, char **argv) {
+#if defined(__APPLE__)
+  // Port (macOS): the saved settings become environment switches before anything reads one.
+  gt4::host::menu_apply_settings_at_start(argc, argv);
+#endif
+
 #ifdef GT4_HW_SHADER_PREPARE
   if (argc == 2 && std::string(argv[1]) == "--prepare-shaders") return gt4::hw::prepare_shaders_main();
 #endif

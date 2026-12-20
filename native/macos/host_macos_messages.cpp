@@ -2,6 +2,7 @@
 // (close, destruction, size, move, focus, the cursor over the client area, key presses); every other event
 // is dropped, as a window procedure that passes them on would.
 #include "host_macos_state.hpp"
+#include "host_macos_menu.hpp"
 
 #include <cstring>
 
@@ -97,14 +98,18 @@ BOOL PeekMessageW(MSG *message, HWND, UINT, UINT, UINT) {
   }
   SDL_Event event{};
   while (SDL_PollEvent(&event)) {
+    // The settings window (Cmd+,) sees every event first; while it has the keyboard the game reads none.
+    if (gt4::host::menu_handle_event(event)) continue;
     MSG translated{};
     const bool window_event = event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST;
     translated.hwnd = window_event ? reinterpret_cast<HWND>(SDL_GetWindowFromID(event.window.windowID)) : nullptr;
     if (gt4::host::translate(event, translated)) {
       *message = translated;
+      gt4::host::menu_frame();
       return TRUE;
     }
   }
+  gt4::host::menu_frame();
   return FALSE;
 }
 

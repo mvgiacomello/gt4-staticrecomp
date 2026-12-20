@@ -66,7 +66,15 @@ namespace {
 // TASK-080: race view presentation (set_race_view_presentation). The ratio is stored as its bit pattern.
 std::atomic<bool> g_race_view_fill{false};
 std::atomic<std::uint64_t> g_race_view_ratio_bits{0};
+// GT4_PRESENT_FILTER and GT4_PRESENT_DEINTERLACE, changeable while the game runs (set_presentation).
+std::atomic<int> g_present_filter{0};  // 0 nearest, 1 sharp
+std::atomic<int> g_deinterlace{0};     // 0 off, 1 blend
 } // namespace
+
+void set_presentation(PresentFilter filter, Deinterlace deinterlace) {
+  g_present_filter.store(filter == PresentFilter::sharp ? 1 : 0);
+  g_deinterlace.store(deinterlace == Deinterlace::blend ? 1 : 0);
+}
 
 void set_race_view_presentation(bool fill, double ratio) {
   std::uint64_t bits = 0;
@@ -130,6 +138,7 @@ namespace {
   X(vkCreateImage) \
   X(vkBindImageMemory) \
   X(vkCmdCopyBufferToImage) \
+  X(vkCmdCopyImage) \
   X(vkCmdBlitImage) \
   X(vkCmdClearColorImage) \
   X(vkGetPhysicalDeviceFeatures2) \
@@ -186,6 +195,68 @@ std::uint32_t memory_type(const VkPhysicalDeviceMemoryProperties &properties,
 
 } // namespace
 
+namespace {
+// A transfer-only image of `width` x `height` RGBA pixels (the frame format).
+void create_transfer_image(VkDevice device, const VkPhysicalDeviceMemoryProperties &properties,
+                          std::uint32_t width, std::uint32_t height, const char *name,
+                          VkImage &image, VkDeviceMemory &memory) {
+  VkImageCreateInfo info{};
+  info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+  info.imageType = VK_IMAGE_TYPE_2D;
+  info.format = VK_FORMAT_R8G8B8A8_UNORM;
+  info.extent = {width, height, 1};
+  info.mipLevels = 1;
+  info.arrayLayers = 1;
+  info.samples = VK_SAMPLE_COUNT_1_BIT;
+  info.tiling = VK_IMAGE_TILING_OPTIMAL;
+  info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  check(vkCreateImage(device, &info, nullptr, &image), name);
+  VkMemoryRequirements requirements{};
+  vkGetImageMemoryRequirements(device, image, &requirements);
+  VkMemoryAllocateInfo allocation{};
+  allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+  allocation.allocationSize = requirements.size;
+  allocation.memoryTypeIndex = memory_type(properties, requirements.memoryTypeBits,
+                                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  check(vkAllocateMemory(device, &allocation, nullptr, &memory), name);
+  check(vkBindImageMemory(device, image, memory, 0), name);
+}
+
+void destroy_transfer_image(VkDevice device, VkImage &image, VkDeviceMemory &memory) {
+  if (image)
+    vkDestroyImage(device, image, nullptr);
+  if (memory)
+    vkFreeMemory(device, memory, nullptr);
+  image = VK_NULL_HANDLE;
+  memory = VK_NULL_HANDLE;
+}
+} // namespace
+
+void Context::destroy_blend_images() {
+  if (!device_)
+    return;
+  destroy_transfer_image(device_, prev_image_, prev_memory_);
+  destroy_transfer_image(device_, fields_image_, fields_memory_);
+  destroy_transfer_image(device_, blend_image_, blend_memory_);
+  blend_width_ = blend_height_ = 0;
+  blend_valid_ = false;
+}
+
+void Context::ensure_blend_images(std::uint32_t width, std::uint32_t height) {
+  if (width == blend_width_ && height == blend_height_)
+    return;
+  wait_idle();
+  destroy_blend_images();
+  create_transfer_image(device_, memory_properties_, width, height, "previous field image",
+                       prev_image_, prev_memory_);
+  create_transfer_image(device_, memory_properties_, width, height * 2, "two-field image",
+                       fields_image_, fields_memory_);
+  create_transfer_image(device_, memory_properties_, width, height, "blended frame image",
+                       blend_image_, blend_memory_);
+  blend_width_ = width;
+  blend_height_ = height;
+}
+
 Context::~Context() {
   if (queue_ && vkQueueWaitIdle)
     vkQueueWaitIdle(queue_);
@@ -203,6 +274,7 @@ Context::~Context() {
     if (!present_fences_ && vkDeviceWaitIdle)
       vkDeviceWaitIdle(device_);
     destroy_image();
+    destroy_blend_images();
     if (sharp_image_)
       vkDestroyImage(device_, sharp_image_, nullptr);
     if (sharp_memory_)
@@ -273,6 +345,21 @@ void Context::initialize(const std::filesystem::path &build_time_shaders) {
       sharp_filter_ = true;
     else if (std::strcmp(filter, "nearest") != 0)
       throw std::runtime_error("GT4_PRESENT_FILTER must be nearest or sharp");
+    g_present_filter.store(sharp_filter_ ? 1 : 0);
+    // GT4_PRESENT_DEINTERLACE: blend (default on the macOS port) averages the two most recent fields, which
+    // removes the flicker of GT4's 480i output; off presents the current field only.
+    const char *deinterlace = std::getenv("GT4_PRESENT_DEINTERLACE");
+    if (deinterlace == nullptr)
+      g_deinterlace.store(
+#if defined(__APPLE__)
+          1);
+#else
+          0);
+#endif
+    else if (std::strcmp(deinterlace, "blend") == 0)
+      g_deinterlace.store(1);
+    else if (std::strcmp(deinterlace, "off") != 0)
+      throw std::runtime_error("GT4_PRESENT_DEINTERLACE must be off or blend");
   }
   if (const char *sync = std::getenv("GT4_GS_SYNC")) {
     if (std::strcmp(sync, "1") == 0)
@@ -958,14 +1045,18 @@ void Context::rebuild_swapchain() {
   vkGetPhysicalDeviceFormatProperties(physical_, VK_FORMAT_R8G8B8A8_UNORM,
                                       &source_features);
   vkGetPhysicalDeviceFormatProperties(physical_, format, &destination_features);
-  if (sharp_filter_ &&
+  if ((sharp_filter_ || g_deinterlace.load()) &&
       !(source_features.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) {
     std::fprintf(stderr, "[vulkan] linear-filter blits are not supported for the frame format; "
-                         "nearest stretch (GT4_PRESENT_FILTER=nearest)\n");
+                         "nearest stretch (GT4_PRESENT_FILTER=nearest), no field blend\n");
     sharp_filter_ = false;
+    g_present_filter.store(0);
+    g_deinterlace.store(0);
   }
-  std::fprintf(stderr, "[vulkan] presentation filter: %s (GT4_PRESENT_FILTER)\n",
-                sharp_filter_ ? "sharp (exact 2x, then a linear stretch)" : "nearest");
+  std::fprintf(stderr, "[vulkan] presentation filter: %s (GT4_PRESENT_FILTER); field blend: %s "
+                       "(GT4_PRESENT_DEINTERLACE)\n",
+                sharp_filter_ ? "sharp (exact 2x, then a linear stretch)" : "nearest",
+                g_deinterlace.load() ? "on (average of the two most recent fields)" : "off");
   if (!(source_features.optimalTilingFeatures &
         VK_FORMAT_FEATURE_BLIT_SRC_BIT) ||
       !(destination_features.optimalTilingFeatures &
@@ -1052,7 +1143,7 @@ void Context::rebuild_swapchain() {
   }
   std::fprintf(stderr,
                "[vulkan] Win32 swapchain %ux%u, format=%d, requested usage=0x%x "
-               "(surface supports 0x%x); GPU blit, no temporal field blend\n",
+               "(surface supports 0x%x); GPU blit\n",
                extent_.width, extent_.height, static_cast<int>(format),
                static_cast<unsigned>(requested_usage),
                static_cast<unsigned>(capabilities.supportedUsageFlags));
@@ -1183,6 +1274,71 @@ void Context::record_presentation(VkCommandBuffer command,
                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                 VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+  VkImage frame_source = display_image_;
+  const bool blend = g_deinterlace.load() != 0 && blend_image_;
+  if (blend && !blend_valid_) {
+    // The first frame of a size has no previous field: it is presented unblended and only kept as the
+    // previous field of the next one.
+    const VkImageCopy keep{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {width, height, 1}};
+    image_barrier(command, prev_image_, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                  VK_ACCESS_TRANSFER_WRITE_BIT);
+    vkCmdCopyImage(command, display_image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, prev_image_,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &keep);
+    image_barrier(command, prev_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    blend_valid_ = true;
+  }
+  if (blend && blend_valid_) {
+    // Field blend (deinterlacing): stack the previous field above the current one and read the pair back at
+    // half the height with the linear filter, which averages exactly the two rows of each pair. Transfer
+    // operations only; the submissions are chained on one timeline, so these images are never in two
+    // command buffers at once.
+    const VkImageCopy whole{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {width, height, 1}};
+    image_barrier(command, fields_image_, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                  VK_ACCESS_TRANSFER_WRITE_BIT);
+    vkCmdCopyImage(command, prev_image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, fields_image_,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &whole);
+    image_barrier(command, fields_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    VkImageCopy current = whole;
+    current.dstOffset = {0, static_cast<std::int32_t>(height), 0};
+    vkCmdCopyImage(command, display_image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, fields_image_,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &current);
+    image_barrier(command, fields_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                  VK_ACCESS_TRANSFER_READ_BIT);
+    image_barrier(command, blend_image_, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                  VK_ACCESS_TRANSFER_WRITE_BIT);
+    VkImageBlit halve{};
+    halve.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    halve.srcOffsets[1] = {static_cast<std::int32_t>(width), static_cast<std::int32_t>(height) * 2, 1};
+    halve.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    halve.dstOffsets[1] = {static_cast<std::int32_t>(width), static_cast<std::int32_t>(height), 1};
+    vkCmdBlitImage(command, fields_image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, blend_image_,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &halve, VK_FILTER_LINEAR);
+    image_barrier(command, blend_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                  VK_ACCESS_TRANSFER_READ_BIT);
+    // The current field becomes the previous one of the next presentation.
+    image_barrier(command, prev_image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    vkCmdCopyImage(command, display_image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, prev_image_,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &whole);
+    image_barrier(command, prev_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                  VK_ACCESS_TRANSFER_READ_BIT);
+    blend_valid_ = true;
+    frame_source = blend_image_;
+  }
   // The acquire semaphore is waited at TRANSFER; the transition must be ordered after it.
   image_barrier(command, target, VK_IMAGE_LAYOUT_UNDEFINED,
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -1208,9 +1364,10 @@ void Context::record_presentation(VkCommandBuffer command,
       race_view_fill ? presentation_rect_ratio(extent_.width, extent_.height, race_view_ratio)
                      : presentation_rect(extent_.width, extent_.height, aspect_);
   // The stretch source: the frame, or its exact 2x copy (sharp filter), which the linear stretch below reads.
-  VkImage stretch_source = display_image_;
+  const bool sharp_filter = g_present_filter.load() != 0;
+  VkImage stretch_source = frame_source;
   VkOffset3D stretch_end{static_cast<int>(width), static_cast<int>(height), 1};
-  if (sharp_filter_) {
+  if (sharp_filter) {
     image_barrier(command, sharp_image_, VK_IMAGE_LAYOUT_UNDEFINED,
                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                   VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -1220,7 +1377,7 @@ void Context::record_presentation(VkCommandBuffer command,
     doubled.srcOffsets[1] = stretch_end;
     doubled.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     doubled.dstOffsets[1] = {static_cast<int>(width) * 2, static_cast<int>(height) * 2, 1};
-    vkCmdBlitImage(command, display_image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+    vkCmdBlitImage(command, frame_source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                    sharp_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &doubled,
                    VK_FILTER_NEAREST);
     image_barrier(command, sharp_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -1241,7 +1398,7 @@ void Context::record_presentation(VkCommandBuffer command,
                         1};
   vkCmdBlitImage(command, stretch_source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                  target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
-                 race_view_fill || sharp_filter_ ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+                 race_view_fill || sharp_filter ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
   // The rendered semaphore signals at ALL_COMMANDS, so presentation follows this transition.
   image_barrier(command, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -1264,6 +1421,8 @@ bool Context::acquire_image(Slot &slot, const Submission &submission,
           submission.present_source->size)
     throw std::runtime_error("Invalid native Vulkan frame size");
   ensure_sharp_image(width, height);
+  if (g_deinterlace.load() != 0)
+    ensure_blend_images(width, height);
   ensure_display_image(width, height);
   std::uint32_t count = 0;
   check(vkGetSwapchainImagesKHR(device_, swapchain_, &count, nullptr),

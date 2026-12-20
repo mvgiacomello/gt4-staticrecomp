@@ -23,6 +23,22 @@ if(APPLE)
         macos/host_macos_keyboard.cpp macos/host_macos_text.cpp macos/host_macos_files.cpp macos/host_macos_misc.cpp
         macos/host_macos_audio.cpp macos/host_macos_queries.cpp macos/host_macos_sha256.cpp)
     target_link_libraries(gt4_host_macos PUBLIC gt4_sdl3)
+    # Port (macOS): the settings window (Dear ImGui, vendored beside this tree in third_party/imgui) in its
+    # own SDL window. Without the folder the hooks compile to nothing.
+    set(GT4_IMGUI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../imgui" CACHE PATH "Dear ImGui sources")
+    if(EXISTS "${GT4_IMGUI_DIR}/imgui.h")
+        add_library(gt4_imgui STATIC
+            "${GT4_IMGUI_DIR}/imgui.cpp" "${GT4_IMGUI_DIR}/imgui_draw.cpp" "${GT4_IMGUI_DIR}/imgui_tables.cpp"
+            "${GT4_IMGUI_DIR}/imgui_widgets.cpp" "${GT4_IMGUI_DIR}/backends/imgui_impl_sdl3.cpp"
+            "${GT4_IMGUI_DIR}/backends/imgui_impl_sdlrenderer3.cpp")
+        target_include_directories(gt4_imgui PUBLIC "${GT4_IMGUI_DIR}" "${GT4_IMGUI_DIR}/backends")
+        target_link_libraries(gt4_imgui PUBLIC gt4_sdl3)
+        target_sources(gt4_host_macos PRIVATE macos/host_macos_menu.cpp)
+        target_link_libraries(gt4_host_macos PRIVATE gt4_imgui)
+        target_compile_definitions(gt4_host_macos PUBLIC GT4_HOST_MENU=1)
+    else()
+        message(STATUS "Dear ImGui not found at ${GT4_IMGUI_DIR}: the settings window is off")
+    endif()
 endif()
 set(GT4_ASSETS_ROOT "${GT4_ROOT}" CACHE PATH "Verified private assets checkout")
 # TASK-011 step 3 (slice171): the perf accounting enum carries the MTVU categories in every target, so the

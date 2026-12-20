@@ -1,5 +1,7 @@
 #include "frame_clock.hpp"
 
+#include "pacing_control.hpp"
+
 #include <cstdio>
 #include <stdexcept>
 
@@ -66,6 +68,14 @@ void FrameClock::sleep_ticks(std::int64_t ticks) {
 }
 
 void FrameClock::wait_until(std::int64_t target) {
+  while (gt4::pacing::control_paused.load()) {
+    gt4::pacing::detail::applied_paused.store(true);
+    sleep_ticks(static_cast<std::int64_t>(0.02 * static_cast<double>(frequency_)));
+  }
+  const int speed = gt4::pacing::control_speed_percent.load();
+  if (speed <= 0)
+    return;  // unpaced
+  target = gt4::pacing::control_target(target, now());
   const auto spin = static_cast<std::int64_t>(spin_seconds * static_cast<double>(frequency_));
   for (;;) {
     const std::int64_t remaining = target - now();

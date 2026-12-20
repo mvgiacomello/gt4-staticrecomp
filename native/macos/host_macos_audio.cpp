@@ -6,6 +6,7 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <atomic>
 #include <vector>
 
 namespace gt4::host {
@@ -16,6 +17,19 @@ struct AudioDevice {
   std::mutex mutex;
   std::deque<std::pair<WAVEHDR *, std::size_t>> queue;  // a block and how much of it the device took
 };
+
+// The menu's master volume (0..1). The stream pointer is published for set_master_volume(), which
+// never runs under a queue mutex: SDL's audio thread calls feed() with its stream lock held.
+std::atomic<SDL_AudioStream *> g_volume_stream{nullptr};
+std::atomic<float> g_master_volume{1.0f};
+
+void set_master_volume(float volume) {
+  if (volume < 0.0f) volume = 0.0f;
+  if (volume > 1.0f) volume = 1.0f;
+  g_master_volume.store(volume);
+  SDL_AudioStream *stream = g_volume_stream.load();
+  if (stream) SDL_SetAudioStreamGain(stream, volume);
+}
 
 // Called by SDL when the stream wants more data: fills from the queued blocks, then silence.
 static void SDLCALL feed(void *userdata, SDL_AudioStream *stream, int wanted, int) {
@@ -57,6 +71,8 @@ MMRESULT waveOutOpen(HWAVEOUT *device, UINT, const WAVEFORMATEX *format, DWORD_P
   spec.channels = static_cast<int>(format->nChannels);
   opened->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, gt4::host::feed, opened);
   if (opened->stream == nullptr) { delete opened; return MMSYSERR_BADDEVICEID; }
+  gt4::host::g_volume_stream.store(opened->stream);
+  SDL_SetAudioStreamGain(opened->stream, gt4::host::g_master_volume.load());  // before the queue mutex exists: safe
   *device = opened;
   return MMSYSERR_NOERROR;
 }
@@ -93,6 +109,8 @@ MMRESULT waveOutReset(HWAVEOUT device) {
 MMRESULT waveOutClose(HWAVEOUT device) {
   if (device == nullptr) return MMSYSERR_BADDEVICEID;
   auto *opened = static_cast<gt4::host::AudioDevice *>(device);
+  if (gt4::host::g_volume_stream.load() == opened->stream)
+    gt4::host::g_volume_stream.store(nullptr);
   SDL_DestroyAudioStream(opened->stream);
   delete opened;
   return MMSYSERR_NOERROR;
