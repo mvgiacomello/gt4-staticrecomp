@@ -67,9 +67,12 @@ MMRESULT waveOutUnprepareHeader(HWAVEOUT, WAVEHDR *header, UINT) { header->dwFla
 MMRESULT waveOutWrite(HWAVEOUT device, WAVEHDR *header, UINT) {
   if (device == nullptr) return MMSYSERR_BADDEVICEID;
   auto *opened = static_cast<gt4::host::AudioDevice *>(device);
-  std::lock_guard<std::mutex> lock(opened->mutex);
-  header->dwFlags = (header->dwFlags | WHDR_PREPARED | WHDR_INQUEUE) & ~WHDR_DONE;
-  opened->queue.emplace_back(header, 0);
+  // SDL is never called under the queue lock: SDL's audio thread calls feed() with the stream locked.
+  {
+    std::lock_guard<std::mutex> lock(opened->mutex);
+    header->dwFlags = (header->dwFlags | WHDR_PREPARED | WHDR_INQUEUE) & ~WHDR_DONE;
+    opened->queue.emplace_back(header, 0);
+  }
   SDL_ResumeAudioStreamDevice(opened->stream);
   return MMSYSERR_NOERROR;
 }
@@ -77,9 +80,11 @@ MMRESULT waveOutWrite(HWAVEOUT device, WAVEHDR *header, UINT) {
 MMRESULT waveOutReset(HWAVEOUT device) {
   if (device == nullptr) return MMSYSERR_BADDEVICEID;
   auto *opened = static_cast<gt4::host::AudioDevice *>(device);
-  std::lock_guard<std::mutex> lock(opened->mutex);
-  for (const auto &[header, offset] : opened->queue) header->dwFlags = (header->dwFlags | WHDR_DONE) & ~WHDR_INQUEUE;
-  opened->queue.clear();
+  {
+    std::lock_guard<std::mutex> lock(opened->mutex);
+    for (const auto &[header, offset] : opened->queue) header->dwFlags = (header->dwFlags | WHDR_DONE) & ~WHDR_INQUEUE;
+    opened->queue.clear();
+  }
   SDL_ClearAudioStream(opened->stream);
   SetEvent(opened->event);
   return MMSYSERR_NOERROR;
