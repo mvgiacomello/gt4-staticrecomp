@@ -80,6 +80,13 @@ namespace {
 // Only the Vulkan entry points used by this backend are resolved from the
 // loader.
 // clang-format off
+#if defined(__APPLE__)
+// Port (macOS): the surface is created by SDL3 (attach_window); the Win32 surface entry point has no
+// place in the function list here (X_SURFACE below keeps it for Windows).
+#define X_SURFACE(name)
+#else
+#define X_SURFACE(name) X(name)
+#endif
 #define VULKAN_FUNCTIONS(X) \
   X(vkCreateInstance) \
   X(vkEnumeratePhysicalDevices) \
@@ -113,7 +120,7 @@ namespace {
   X(vkCmdBindPipeline) \
   X(vkCmdBindDescriptorSets) \
   X(vkCmdDispatch) \
-  X(vkCreateWin32SurfaceKHR) \
+  X_SURFACE(vkCreateWin32SurfaceKHR) \
   X(vkGetPhysicalDeviceSurfaceSupportKHR) \
   X(vkGetPhysicalDeviceSurfaceFormatsKHR) \
   X(vkGetPhysicalDeviceSurfacePresentModesKHR) \
@@ -849,6 +856,11 @@ void Context::wait_idle() {
   check(vkQueueWaitIdle(queue_), "queue idle");
 }
 
+#if defined(__APPLE__)
+// Port (macOS): SDL3 creates the surface of its window (a Metal layer, VK_EXT_metal_surface).
+#include <SDL3/SDL_vulkan.h>
+#endif
+
 void Context::attach_window(HWND window, std::uint32_t width,
                             std::uint32_t height) {
   if (!window || window_)
@@ -856,12 +868,17 @@ void Context::attach_window(HWND window, std::uint32_t width,
   window_ = window;
   window_width_ = width;
   window_height_ = height;
+#if defined(__APPLE__)
+  if (!SDL_Vulkan_CreateSurface(reinterpret_cast<SDL_Window *>(window), instance_, nullptr, &surface_))
+    throw std::runtime_error("SDL Vulkan surface");
+#else
   VkWin32SurfaceCreateInfoKHR info{};
   info.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
   info.hinstance = GetModuleHandleW(nullptr);
   info.hwnd = window;
   check(vkCreateWin32SurfaceKHR(instance_, &info, nullptr, &surface_),
         "Win32 Vulkan surface");
+#endif
   VkBool32 supported = VK_FALSE;
   check(vkGetPhysicalDeviceSurfaceSupportKHR(physical_, queue_family_, surface_,
                                              &supported),

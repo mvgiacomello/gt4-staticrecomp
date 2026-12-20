@@ -32,7 +32,12 @@ bool parse_force_baseline(const char *value) {
 
 InstanceChoice select_instance_extensions(const std::vector<std::string> &available, bool force_baseline) {
   InstanceChoice choice;
+#if defined(__APPLE__)
+  // Port (macOS): the surface is a Metal layer (VK_EXT_metal_surface).
+  for (const char *required : {"VK_KHR_surface", "VK_EXT_metal_surface"}) {
+#else
   for (const char *required : {"VK_KHR_surface", "VK_KHR_win32_surface"}) {
+#endif
     if (!has(available, required))
       throw std::runtime_error(std::string("Vulkan driver lacks the required instance extension ") + required +
                                "; update the graphics driver");

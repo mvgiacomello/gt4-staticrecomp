@@ -118,6 +118,27 @@ std::optional<std::string> sha256_of_file(const std::filesystem::path &path) {
 
 sa::Access real_access() {
   sa::Access access;
+#if defined(__APPLE__)
+  // Port (macOS): paths are UTF-8 here (std::filesystem::path::value_type is char), so the narrow calls are
+  // used and every path opens as it is.
+  access.stat_file = [](const std::filesystem::path &path) -> std::optional<sa::FileInfo> {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExA(path.c_str(), &data)) return std::nullopt;
+    if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return std::nullopt;
+    sa::FileInfo info;
+    info.size_bytes = (static_cast<std::uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+    // FILETIME counts 100 ns ticks since 1601; the launcher records nanoseconds since 1970 (Rust SystemTime).
+    constexpr std::uint64_t kUnixEpochTicks = 116444736000000000ull;
+    const std::uint64_t ticks = (static_cast<std::uint64_t>(data.ftLastWriteTime.dwHighDateTime) << 32) | data.ftLastWriteTime.dwLowDateTime;
+    info.modified_unix_nanos = ticks >= kUnixEpochTicks ? (ticks - kUnixEpochTicks) * 100 : 0;
+    return info;
+  };
+  access.is_directory = [](const std::filesystem::path &path) {
+    const DWORD attributes = GetFileAttributesA(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+  };
+  access.openable_path = [](const std::filesystem::path &path) { return path; };
+#else
   access.stat_file = [](const std::filesystem::path &path) -> std::optional<sa::FileInfo> {
     WIN32_FILE_ATTRIBUTE_DATA data{};
     if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return std::nullopt;
@@ -156,6 +177,7 @@ sa::Access real_access() {
     shorter.resize(written);
     return std::filesystem::path(shorter);
   };
+#endif
   access.environment = [](const std::string &name) -> std::optional<std::string> {
     char *value = nullptr;
     std::size_t length = 0;
@@ -177,7 +199,11 @@ std::filesystem::path environment_path(const sa::Access &access, const char *nam
 bool take_card_lock(const std::filesystem::path &card) {
   std::error_code error;
   std::filesystem::create_directories(card.parent_path(), error);
+#if defined(__APPLE__)
+  const HANDLE file = CreateFileA((card.parent_path() / "launcher.lock").c_str(), GENERIC_READ | GENERIC_WRITE,
+#else
   const HANDLE file = CreateFileW((card.parent_path() / L"launcher.lock").c_str(), GENERIC_READ | GENERIC_WRITE,
+#endif
                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS,
                                   FILE_ATTRIBUTE_NORMAL, nullptr);
   if (file == INVALID_HANDLE_VALUE) return true; // cannot tell; the game itself decides about the card
@@ -263,7 +289,12 @@ int run_standalone(int argc, char **argv) {
   std::filesystem::create_directories(inputs.session_dir, error);
   prune_sessions(layout->sessions);
   redirect_output_to_log(inputs.session_dir / "game.log");
-  if (!error) SetCurrentDirectoryW(inputs.session_dir.c_str());
+  if (!error)
+#if defined(__APPLE__)
+    SetCurrentDirectoryA(inputs.session_dir.c_str());  // Port (macOS): paths are UTF-8 here
+#else
+    SetCurrentDirectoryW(inputs.session_dir.c_str());
+#endif
 
   const sa::Resolved resolved = sa::resolve(inputs, access);
   std::fprintf(stderr, "[standalone] %s from %s\n", layout->game.id, layout->install_root.string().c_str());

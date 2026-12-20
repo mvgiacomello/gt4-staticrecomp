@@ -1,11 +1,23 @@
 cmake_minimum_required(VERSION 3.24)
 project(GT4EEProducer LANGUAGES CXX)
 
+# Port (macOS): Apple Silicon is the second target of the producer. The Windows checks are unchanged.
+if(APPLE)
+    if(NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
+        message(FATAL_ERROR "The macOS port targets Apple Silicon (arm64)")
+    endif()
+else()
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "The qualified EE producer requires Windows x86-64")
 endif()
 if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR NOT MSVC)
     message(FATAL_ERROR "Use clang-cl with the Visual Studio x64 environment")
+endif()
+endif()
+# Port (macOS): arm64 contracts expressions into fused multiply-add by default; the translated EE code
+# must not use it, so the flag is always given here as well.
+if(APPLE)
+    add_compile_options(-ffp-contract=off)
 endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -27,7 +39,7 @@ if(GT4_ANALYSIS_CONTROLS)
         "${GT4_DONOR}/recomp/analysis.cpp" "${GT4_DONOR}/recomp/elf.cpp"
         "${GT4_DONOR}/recomp/r5900.cpp")
     target_include_directories(ee_analysis_controls PRIVATE "${GT4_DONOR}/recomp")
-    target_compile_options(ee_analysis_controls PRIVATE /W4)
+    target_compile_options(ee_analysis_controls PRIVATE ${GT4_WARN_FLAGS})
     enable_testing()
     add_test(NAME ee_recovery_controls COMMAND ee_analysis_controls)
     set_tests_properties(ee_recovery_controls PROPERTIES RUN_SERIAL TRUE TIMEOUT 30)
@@ -41,7 +53,7 @@ if(GT4_BUILD_TRANSLATOR)
         "${GT4_DONOR}/recomp/analysis.cpp"
         "${GT4_DONOR}/recomp/codegen.cpp"
         "${GT4_DONOR}/recomp/snr2.cpp")
-    target_compile_options(eerecomp PRIVATE /W4)
+    target_compile_options(eerecomp PRIVATE ${GT4_WARN_FLAGS})
 endif()
 
 if(GT4_GENERATED)

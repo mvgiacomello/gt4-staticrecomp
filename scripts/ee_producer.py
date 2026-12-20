@@ -19,6 +19,15 @@ DONOR_COMMIT = '1b4808793a12c45125262fd2d5f50a9ec9f7c020'
 MAX_INFLATED_CORE = 8 * 1024 * 1024
 R5900_FLAGS = 0x20924001
 QUALIFIED_COMPILER = Path('C:/Antigravity/gt4-staticrecomp/private/tooling/llvm-23.1.2/bin/clang-cl.exe')
+# Port (macOS): the second qualified toolchain is Apple's clang of the default Xcode toolchain
+# (Release, C++20, without fused multiply-add). The Windows recipe is unchanged.
+ON_MACOS = sys.platform == 'darwin'
+QUALIFIED_APPLE_CLANG_VERSION = '21.0.0.21000334'
+QUALIFIED_APPLE_RELEASE_FLAGS = '-O3 -DNDEBUG'
+QUALIFIED_APPLE_FLAGS = '-ffp-contract=off'
+if ON_MACOS:
+    QUALIFIED_COMPILER = Path(subprocess.check_output(['xcrun', '--find', 'clang++'], text=True).strip())
+TOOL_NAME = 'eerecomp.exe' if sys.platform == 'win32' else 'eerecomp'
 QUALIFIED_OBJECT_INVENTORY = '8800e261b025f160c56604f06b063573447cd949a3491db58d99942d6b4254aa'
 MANIFEST_PINS = {
     'usa-v2.00.json': '33f10ef008ca800067189fc40624d42b5c6027e3e273418e48d7b2b9c0587a92',
@@ -256,11 +265,19 @@ def verify_toolchain(path, metadata, generated=None):
         if not separator or key in fields:
             raise ValueError('Malformed compiler configuration receipt')
         fields[key] = value
-    if (fields.get('compiler_id') != 'Clang' or fields.get('compiler_version') != '23.1.2'
+    if ON_MACOS:
+        version = QUALIFIED_APPLE_CLANG_VERSION
+        release_flags, flags = QUALIFIED_APPLE_RELEASE_FLAGS, QUALIFIED_APPLE_FLAGS
+        compiler = Path(fields.get('compiler', ''))
+        compiler_ok = compiler.name in ('c++', 'clang++') and compiler.parent.resolve() == QUALIFIED_COMPILER.parent
+    else:
+        version, release_flags, flags = '23.1.2', '/O2 /Ob2 /DNDEBUG', '/DWIN32 /D_WINDOWS /EHsc'
+        compiler_ok = Path(fields.get('compiler', '')).resolve() == QUALIFIED_COMPILER.resolve()
+    if (fields.get('compiler_id') != ('AppleClang' if ON_MACOS else 'Clang') or fields.get('compiler_version') != version
             or fields.get('cxx_standard') != '20' or fields.get('build_type') != 'Release'
-            or fields.get('release_flags') != '/O2 /Ob2 /DNDEBUG'
-            or fields.get('flags') != '/DWIN32 /D_WINDOWS /EHsc'
-            or Path(fields.get('compiler', '')).resolve() != QUALIFIED_COMPILER.resolve()
+            or fields.get('release_flags') != release_flags
+            or fields.get('flags') != flags
+            or not compiler_ok
             or Path(fields.get('donor', '')).resolve() != Path(metadata['donor']).resolve()):
         raise ValueError('Compiler/source configuration differs from the qualified recipe')
     if generated is not None and Path(fields.get('generated', '')).resolve() != generated:
@@ -332,7 +349,7 @@ def generate(output, translator=None):
         reject_link(translator.parent)
         reject_link(translator)
         translator = translator.resolve()
-        if translator != output / 'tool-build/eerecomp.exe':
+        if translator != output / 'tool-build' / TOOL_NAME:
             raise ValueError('New translator must be built in this producer tool-build/')
         toolchain = verify_toolchain(output / 'tool-build/toolchain.txt', metadata)
         tool_origin = 'Fresh producer translator; compiler receipt in tool-build/toolchain.txt'

@@ -3,9 +3,11 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#if !defined(__APPLE__)
 #include <intrin.h>
 #define NOMINMAX
 #include <windows.h>
+#endif
 
 namespace gt4::perf {
 
@@ -26,6 +28,11 @@ std::uint64_t tsc_scale_from(std::uint64_t ticks, std::uint64_t counter_ticks, s
 
 namespace {
 
+#if defined(__APPLE__)
+// Port (macOS): there is no invariant-TSC contract on this platform, so the fast path stays off
+// (scale 0) and every scope reads the steady clock, as on a CPU without an invariant TSC.
+std::uint64_t calibrate() noexcept { return 0; }
+#else
 bool invariant_tsc() noexcept {
   int registers[4]{};
   __cpuid(registers, static_cast<int>(0x80000000u));
@@ -51,6 +58,7 @@ std::uint64_t calibrate() noexcept {
                         static_cast<std::uint64_t>(hz.QuadPart));
 }
 
+#endif
 } // namespace
 
 std::uint64_t g_tsc_us_per_tick = calibrate();

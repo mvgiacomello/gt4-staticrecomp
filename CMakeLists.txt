@@ -1,11 +1,18 @@
 cmake_minimum_required(VERSION 3.24)
 project(GT4Recomp VERSION 0.2.0 LANGUAGES CXX)
 
+# Port (macOS): Apple Silicon is the second target. The Windows checks and flags below are unchanged.
+if(APPLE)
+    if(NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
+        message(FATAL_ERROR "The macOS port targets Apple Silicon (arm64)")
+    endif()
+else()
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "The qualified target is Windows x86-64")
 endif()
 if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR NOT MSVC)
     message(FATAL_ERROR "Use clang-cl with the Visual Studio x64 environment")
+endif()
 endif()
 
 set(CMAKE_CXX_STANDARD 20)
@@ -14,15 +21,36 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 
+# Port (macOS): two settings the Windows build gets from MSVC. GT4_WARN_FLAGS carries MSVC's /W4 to the
+# targets of native/ and tools/; elsewhere it is a harmless default. The few Microsoft C run-time
+# functions that otherwise portable sources call by name come from native/port_compat_macos.h,
+# which is included ahead of every source file of the macOS build only.
+if(MSVC)
+    set(GT4_WARN_FLAGS /W4)
+else()
+    set(GT4_WARN_FLAGS -Wno-unknown-pragmas)
+endif()
+if(APPLE)
+    add_compile_options(-include "${CMAKE_SOURCE_DIR}/native/port_compat_macos.h" -ferror-limit=0)
+    # The system interface includes SDL3, so every target of the tree sees the installed SDL3 headers.
+    find_package(SDL3 CONFIG REQUIRED)
+    get_target_property(gt4_sdl3_include_directories SDL3::Headers INTERFACE_INCLUDE_DIRECTORIES)
+    include_directories(SYSTEM ${gt4_sdl3_include_directories})
+endif()
+
 # Build tuning candidates (TASK-010). Defaults keep the qualified code generation unchanged.
 # Each option applies to every target of this tree (runtime, generated VU1 code, tests) so the
 # executables and the tables they link agree. Pinned EE game library (ps2game.lib) is not affected.
 option(GT4_FP_CONTRACT_OFF "Build with -ffp-contract=off (control: no fused multiply-add)" OFF)
 option(GT4_X86_64_V3 "Build for x86-64-v3 (AVX2, FMA); implies GT4_FP_CONTRACT_OFF" OFF)
-if(GT4_FP_CONTRACT_OFF OR GT4_X86_64_V3)
+if(APPLE)
+    # Port (macOS): arm64 has fused multiply-add in its baseline and clang contracts expressions by
+    # default, so this is not an option here. /clang: below is clang-cl's spelling of the same flag.
+    add_compile_options(-ffp-contract=off)
+elseif(GT4_FP_CONTRACT_OFF OR GT4_X86_64_V3)
     add_compile_options(/clang:-ffp-contract=off)
 endif()
-if(GT4_X86_64_V3)
+if(GT4_X86_64_V3 AND NOT APPLE)
     add_compile_options(/clang:-march=x86-64-v3)
 endif()
 # Owner rule (2026-10-30, decision isa-sse41-mandatory): builds target SSE4.1, the launcher's CPU floor; AVX2
@@ -30,7 +58,7 @@ endif()
 # Measured on the 3x night race (TASK-027 CPU survey, medians of 3): SSE2 -> SSE4.1 -3.8% wall time per VBlank, VU1
 # worker -16%; SSE4.1 -> AVX2 no gain. The pinned EE game library is not rebuilt by this tree (TASK-134 P4).
 option(GT4_SSE41 "Build for SSE4.1 (the launcher's CPU floor)" ON)
-if(GT4_SSE41 AND NOT GT4_X86_64_V3)
+if(GT4_SSE41 AND NOT GT4_X86_64_V3 AND NOT APPLE)
     add_compile_options(/clang:-msse4.1)
 endif()
 # HWR hardware GS renderer (TASK-027, chapter 12.10): default OFF until qualified.
