@@ -49,10 +49,13 @@ set_source_files_properties("${VU_GENERATED_SOURCE}" PROPERTIES GENERATED TRUE)
 
 set(GT4_VU_CORPUS_DIR "" CACHE PATH "Optional recorded VU1 corpus directory for gt4_vu_corpus_differential (read only, never copied)")
 
+# macOS port: a Windows-only program (Winsock, GDI or user32); not built on Apple, nor is its test.
+if(NOT APPLE)
 add_executable(gt4_vu_differential_tests "${VU_RECOMP_TESTS}/differential_tests.cpp" "${VU_RECOMP_TESTS}/gif_capture.cpp" "${VU_GENERATED_SOURCE}")
 target_include_directories(gt4_vu_differential_tests PRIVATE "${VU_RECOMP_SRC}" "${VU_RECOMP_TESTS}")
 target_link_libraries(gt4_vu_differential_tests PRIVATE gt4_vu_fixtures ps2runtime_vulkan user32)
 target_compile_options(gt4_vu_differential_tests PRIVATE ${GT4_WARN_FLAGS} -Wno-unused-label)
+endif()
 
 # Corpus differential: the table is generated from GT4_VU_CORPUS_DIR at build time.
 # Without it, an empty table is written so the test reports a skip.
@@ -86,6 +89,7 @@ add_library(gt4_vu_corpus_table OBJECT "${VU_CORPUS_SOURCE}")
 target_include_directories(gt4_vu_corpus_table PRIVATE "${VU_RECOMP_SRC}" "${VU_RECOMP_TESTS}")
 target_link_libraries(gt4_vu_corpus_table PRIVATE ps2runtime_vulkan gt4_vu_fixtures)
 target_compile_options(gt4_vu_corpus_table PRIVATE ${GT4_WARN_FLAGS} -Wno-unused-label)
+if(NOT APPLE)
 add_executable(gt4_vu1_mismatch_replay "${VU_RECOMP_TESTS}/vu1_mismatch_replay.cpp" "${VU_RECOMP_TESTS}/gif_capture.cpp" $<TARGET_OBJECTS:gt4_vu_corpus_table>)
 target_include_directories(gt4_vu1_mismatch_replay PRIVATE "${VU_RECOMP_SRC}" "${VU_RECOMP_TESTS}")
 target_link_libraries(gt4_vu1_mismatch_replay PRIVATE gt4_vu_fixtures ps2runtime_vulkan user32)
@@ -94,6 +98,7 @@ add_executable(gt4_vu_corpus_differential "${VU_RECOMP_TESTS}/corpus_differentia
 target_include_directories(gt4_vu_corpus_differential PRIVATE "${VU_RECOMP_SRC}" "${VU_RECOMP_TESTS}")
 target_link_libraries(gt4_vu_corpus_differential PRIVATE gt4_vu_fixtures ps2runtime_vulkan user32)
 target_compile_options(gt4_vu_corpus_differential PRIVATE ${GT4_WARN_FLAGS} -Wno-unused-label)
+endif()
 
 # Flag-elision benchmark: the corpus table with flag elision next to the same corpus
 # emitted with the donor flag behaviour (namespace gt4::vugen::baseline). Corpus only.

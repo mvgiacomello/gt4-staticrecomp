@@ -66,15 +66,7 @@ namespace {
 // TASK-080: race view presentation (set_race_view_presentation). The ratio is stored as its bit pattern.
 std::atomic<bool> g_race_view_fill{false};
 std::atomic<std::uint64_t> g_race_view_ratio_bits{0};
-// GT4_PRESENT_FILTER and GT4_PRESENT_DEINTERLACE, changeable while the game runs (set_presentation).
-std::atomic<int> g_present_filter{0};  // 0 nearest, 1 sharp
-std::atomic<int> g_deinterlace{0};     // 0 off, 1 blend
 } // namespace
-
-void set_presentation(PresentFilter filter, Deinterlace deinterlace) {
-  g_present_filter.store(filter == PresentFilter::sharp ? 1 : 0);
-  g_deinterlace.store(deinterlace == Deinterlace::blend ? 1 : 0);
-}
 
 void set_race_view_presentation(bool fill, double ratio) {
   std::uint64_t bits = 0;

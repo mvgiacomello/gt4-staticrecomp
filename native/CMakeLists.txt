@@ -512,6 +512,9 @@ target_link_libraries(gt4_mtvu_runtime PUBLIC gt4_mtvu_journal gt4_mtvu_measure 
 target_compile_options(gt4_mtvu_runtime PRIVATE ${GT4_WARN_FLAGS})
 # TASK-035: GS stream protocol, shared-memory transport and .gscap v2 files (MIT, no donor or renderer code), the
 # game-side client (linked into the runtime by the slice191 capsule only) and their host-only controls.
+# macOS port: the GS process transport is Windows shared memory with x86 intrinsics (gs_stream_ipc.cpp includes
+# immintrin.h), and the port's runtime never links the client (its profile is not slice191). Not built on Apple.
+if(NOT APPLE)
 add_library(gt4_gs_stream STATIC gs_stream/gs_stream_ipc.cpp gs_stream/gs_stream_file.cpp
     gs_stream/gs_readback_probe.cpp)
 target_include_directories(gt4_gs_stream PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/gs_stream")
@@ -544,6 +547,7 @@ add_executable(gs_readback_probe_fixture gs_stream/gs_readback_probe_fixture.cpp
 target_link_libraries(gs_readback_probe_fixture PRIVATE gt4_gs_stream)
 target_compile_definitions(gs_readback_probe_fixture PRIVATE _CRT_SECURE_NO_WARNINGS)
 target_compile_options(gs_readback_probe_fixture PRIVATE ${GT4_WARN_FLAGS})
+endif()
 if(GT4_PERF_FRAME_ONLY)
     target_compile_definitions(gt4_perf_probe PUBLIC GT4_PERF_FRAME_ONLY)
 endif()
@@ -1085,6 +1089,8 @@ add_test(NAME native_frame_skip COMMAND frame_skip_fixture)
 add_executable(pacing_fixture pacing_fixture.cpp)
 target_link_libraries(pacing_fixture PRIVATE gt4_pacing)
 target_compile_options(pacing_fixture PRIVATE ${GT4_WARN_FLAGS})
+# macOS port: a Windows-only program (Winsock, GDI or user32); not built on Apple, nor is its test.
+if(NOT APPLE)
 add_executable(achievements_fixture achievements_fixture.cpp)
 target_link_libraries(achievements_fixture PRIVATE ${GT4_ACHIEVEMENTS_FIXTURE_LIB})
 target_compile_options(achievements_fixture PRIVATE ${GT4_WARN_FLAGS})
@@ -1096,6 +1102,7 @@ target_compile_options(achievements_spec2_fixture PRIVATE ${GT4_WARN_FLAGS})
 add_executable(achievements_http_fixture achievements_http_fixture.cpp)
 target_link_libraries(achievements_http_fixture PRIVATE ${GT4_ACHIEVEMENTS_FIXTURE_LIB} ${GT4_WIN_ws2_32})
 target_compile_options(achievements_http_fixture PRIVATE ${GT4_WARN_FLAGS})
+endif()
 # Input bindings: pure parser and readers (no Windows dependency in controls.cpp).
 add_executable(controls_fixture controls_fixture.cpp controls.cpp)
 target_compile_options(controls_fixture PRIVATE ${GT4_WARN_FLAGS})
@@ -1179,16 +1186,18 @@ target_compile_options(quickfix_fixture PRIVATE ${GT4_WARN_FLAGS})
 add_executable(perf_probe_fixture perf_probe_fixture.cpp)
 target_link_libraries(perf_probe_fixture PRIVATE gt4_perf_probe)
 target_compile_options(perf_probe_fixture PRIVATE ${GT4_WARN_FLAGS})
+# macOS port: screen capture through the Windows GDI (shape_capture_export.cpp); not built on Apple.
+if(NOT APPLE)
 add_executable(shape_capture_export_fixture shape_capture_export_fixture.cpp shape_capture_export.cpp shape_observer.cpp)
 target_compile_options(shape_capture_export_fixture PRIVATE ${GT4_WARN_FLAGS})
 add_executable(shape_capture_control_fixture shape_capture_control_fixture.cpp shape_capture_control.cpp shape_capture_export.cpp shape_observer.cpp)
 target_compile_options(shape_capture_control_fixture PRIVATE ${GT4_WARN_FLAGS})
+endif()
 # TASK-100 S7b: these fixtures assert the qualified v2.00 hook chains; in a Spec II build they pin the active table to
 # v2.00 so the same checks still run (the Spec II half of game_target_fixture deliberately does not). Production targets
 # never define GT4_TARGET_FIXTURE_V200.
 foreach(v200_fixture IN ITEMS license_guard_fixture race_display_fixture race_widescreen_fixture display_aspect_fixture
-                               shape_observer_fixture shape_capture_export_fixture shape_capture_control_fixture
-                               achievements_fixture)
+                               shape_observer_fixture)
     target_compile_definitions(${v200_fixture} PRIVATE GT4_TARGET_FIXTURE_V200)
 endforeach()
 set_source_files_properties(game_target_fixture.cpp PROPERTIES COMPILE_DEFINITIONS GT4_TARGET_FIXTURE_V200)

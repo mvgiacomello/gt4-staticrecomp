@@ -12,6 +12,7 @@
 #include "vulkan_extensions.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -44,7 +45,14 @@ void set_race_view_presentation(bool fill, double ratio);
 // are the values at start.
 enum class PresentFilter { nearest, sharp };
 enum class Deinterlace { off, blend };
-void set_presentation(PresentFilter filter, Deinterlace deinterlace);
+// The live choices (0 nearest / 1 sharp, 0 off / 1 blend). Inline: the settings window of the macOS port
+// (native/macos/host_macos_menu.cpp) sets them without linking the renderer.
+inline std::atomic<int> g_present_filter{0};
+inline std::atomic<int> g_deinterlace{0};
+inline void set_presentation(PresentFilter filter, Deinterlace deinterlace) {
+  g_present_filter.store(filter == PresentFilter::sharp ? 1 : 0);
+  g_deinterlace.store(deinterlace == Deinterlace::blend ? 1 : 0);
+}
 
 struct Buffer {
   VkBuffer handle = VK_NULL_HANDLE;

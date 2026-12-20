@@ -68,8 +68,11 @@ option(GT4_HW_GS "Build the HWR hardware GS renderer (native/hw_gs)" OFF)
 enable_testing()
 add_subdirectory(native)
 add_subdirectory(tools/vu_recomp)
-add_subdirectory(tools/gs_stream_record)
-add_subdirectory(tools/gs_live_check)
+# macOS port: the GS stream recorder and the live check are programs of the Windows GS process.
+if(NOT APPLE)
+    add_subdirectory(tools/gs_stream_record)
+    add_subdirectory(tools/gs_live_check)
+endif()
 
 set(GT4_PYTHON "${CMAKE_SOURCE_DIR}/private/tooling-venv/Scripts/python.exe"
     CACHE FILEPATH "Python environment with scripts/requirements.txt installed")
@@ -105,10 +108,12 @@ add_test(NAME native_audio_input COMMAND $<TARGET_FILE:host_io_fixture>)
 add_test(NAME native_controls COMMAND $<TARGET_FILE:controls_fixture>)
 add_test(NAME native_pad_mapping COMMAND $<TARGET_FILE:pad_mapping_fixture>)
 add_test(NAME native_pacing COMMAND $<TARGET_FILE:pacing_fixture>)
+if(NOT APPLE)
 add_test(NAME native_achievements COMMAND $<TARGET_FILE:achievements_fixture>)
 add_test(NAME native_achievements_spec2 COMMAND $<TARGET_FILE:achievements_spec2_fixture>)
 add_test(NAME native_achievements_http COMMAND $<TARGET_FILE:achievements_http_fixture>)
 set_tests_properties(native_achievements native_achievements_spec2 native_achievements_http PROPERTIES RUN_SERIAL TRUE TIMEOUT 30)
+endif()
 add_test(NAME native_quickfix COMMAND $<TARGET_FILE:quickfix_fixture>)
 add_test(NAME native_race_display COMMAND $<TARGET_FILE:race_display_fixture>)
 add_test(NAME native_race_widescreen COMMAND $<TARGET_FILE:race_widescreen_fixture>)
@@ -134,6 +139,8 @@ add_test(NAME native_mtvu_vif_batch COMMAND $<TARGET_FILE:mtvu_vif_batch_fixture
 # TASK-092: GT4_MTVU=0 / GT4_MTVU_VERIFY=1 decision (one condition for the GS client deferral and vblank_sync).
 add_test(NAME native_mtvu_switches COMMAND $<TARGET_FILE:mtvu_switch_fixture>)
 # TASK-035: GS stream transport (threads and a child process) and the game-side client end to end with the recorder.
+# macOS port: the transport's test programs are not built on Apple (native/CMakeLists.txt), nor are their tests.
+if(NOT APPLE)
 add_test(NAME native_gs_stream_ipc COMMAND $<TARGET_FILE:gs_stream_ipc_fixture>)
 add_test(NAME native_gs_stream_client
     COMMAND $<TARGET_FILE:gs_stream_client_fixture> $<TARGET_FILE:gs_stream_record> "${CMAKE_BINARY_DIR}/gs-stream-client-scratch")
@@ -143,11 +150,14 @@ set_tests_properties(native_gs_stream_ipc native_gs_stream_client PROPERTIES RUN
 add_test(NAME native_gs_readback_probe
     COMMAND $<TARGET_FILE:gs_readback_probe_fixture> "${CMAKE_BINARY_DIR}/gs-readback-probe-work")
 set_tests_properties(native_gs_readback_probe PROPERTIES RUN_SERIAL TRUE TIMEOUT 120)
+endif()
+if(NOT APPLE)
 add_test(NAME native_shape_capture_export COMMAND $<TARGET_FILE:shape_capture_export_fixture>)
 add_test(NAME native_shape_capture_control COMMAND $<TARGET_FILE:shape_capture_control_fixture>)
+endif()
 add_test(NAME python_native_contracts
     COMMAND "${GT4_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests/python")
-set_tests_properties(native_mtvu_measure native_mtvu_ring native_mtvu_journal native_mtvu_perf native_mtvu_vif_batch native_quickfix native_race_display native_race_widescreen native_vulkan_pixels native_audio_input native_shape_observer native_performance_accounting native_performance_probe native_shape_capture_export native_shape_capture_control python_native_contracts
+set_tests_properties(native_mtvu_measure native_mtvu_ring native_mtvu_journal native_mtvu_perf native_mtvu_vif_batch native_quickfix native_race_display native_race_widescreen native_vulkan_pixels native_audio_input native_shape_observer native_performance_accounting native_performance_probe python_native_contracts
     PROPERTIES RUN_SERIAL TRUE TIMEOUT 120
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "GT4_NATIVE_BUILD=${CMAKE_BINARY_DIR}")
 if(TARGET shape_runtime_fixture)
@@ -157,11 +167,17 @@ if(TARGET shape_runtime_fixture)
     set_property(TEST python_native_contracts APPEND PROPERTY ENVIRONMENT "GT4_SHAPE_RUNTIME_TESTS=1")
 endif()
 add_test(NAME vu_recomp_core COMMAND $<TARGET_FILE:gt4_vu_recomp_core_tests>)
-add_test(NAME vu_recomp_differential COMMAND $<TARGET_FILE:gt4_vu_differential_tests>)
-add_test(NAME vu_recomp_corpus COMMAND $<TARGET_FILE:gt4_vu_corpus_differential>)
-set_tests_properties(vu_recomp_core vu_recomp_differential vu_recomp_corpus PROPERTIES RUN_SERIAL TRUE TIMEOUT 1800
+set(VU_RECOMP_SLOW_TESTS vu_recomp_core)
+if(NOT APPLE)
+    add_test(NAME vu_recomp_differential COMMAND $<TARGET_FILE:gt4_vu_differential_tests>)
+    add_test(NAME vu_recomp_corpus COMMAND $<TARGET_FILE:gt4_vu_corpus_differential>)
+    list(APPEND VU_RECOMP_SLOW_TESTS vu_recomp_differential vu_recomp_corpus)
+endif()
+set_tests_properties(${VU_RECOMP_SLOW_TESTS} PROPERTIES RUN_SERIAL TRUE TIMEOUT 1800
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
-set_tests_properties(vu_recomp_corpus PROPERTIES ENVIRONMENT "GT4_VU_CORPUS_DIR=${GT4_VU_CORPUS_DIR}")
+if(NOT APPLE)
+    set_tests_properties(vu_recomp_corpus PROPERTIES ENVIRONMENT "GT4_VU_CORPUS_DIR=${GT4_VU_CORPUS_DIR}")
+endif()
 if(TARGET gt4_vu1_aot_registry_test)
     add_test(NAME vu1_aot_registry COMMAND $<TARGET_FILE:gt4_vu1_aot_registry_test>)
     set_tests_properties(vu1_aot_registry PROPERTIES RUN_SERIAL TRUE TIMEOUT 1800
